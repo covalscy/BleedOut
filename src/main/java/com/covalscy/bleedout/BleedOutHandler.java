@@ -1,14 +1,23 @@
 package com.covalscy.bleedout;
 
+import com.covalscy.bleedout.api.BleedOutTags;
+import com.covalscy.bleedout.hitbox.KnockedBodyBox;
 import com.mojang.logging.LogUtils;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+import javax.annotation.Nullable;
+import java.util.Optional;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -527,10 +536,23 @@ public class BleedOutHandler
     @SubscribeEvent
     public static void onPlayerInteract(PlayerInteractEvent.EntityInteract event)
     {
+        if (isBleeding(event.getEntity()))
+        {
+            event.setCanceled(true);
+            event.setCancellationResult(hasUsableWhileBleedingItem(event.getEntity())
+                    ? InteractionResult.PASS
+                    : InteractionResult.FAIL);
+            return;
+        }
+
         if (event.getTarget() instanceof ServerPlayer targetPlayer && 
             event.getEntity() instanceof ServerPlayer interactor &&
             event.getHand() == InteractionHand.MAIN_HAND)
         {
+            if (interactor.getItemInHand(event.getHand()).is(BleedOutTags.Items.CUSTOM_REVIVE_TOOL))
+            {
+                return;
+            }
             if (isBleeding(targetPlayer) && 
                 !revivingPlayers.containsKey(targetPlayer.getUUID()) &&
                 !targetPlayer.getUUID().equals(interactor.getUUID()) &&
@@ -567,9 +589,47 @@ public class BleedOutHandler
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onPlayerInteractItem(net.minecraftforge.event.entity.player.PlayerInteractEvent.RightClickItem event)
     {
-        if (event.getEntity() instanceof ServerPlayer player && isBleeding(player))
+        Player player = event.getEntity();
+        if (isBleeding(player))
+        {
+            if (event.getItemStack().is(BleedOutTags.Items.USABLE_WHILE_BLEEDING))
+            {
+                return;
+            }
+            event.setCanceled(true);
+            if (event.getHand() == InteractionHand.MAIN_HAND
+                    && player.getOffhandItem().is(BleedOutTags.Items.USABLE_WHILE_BLEEDING))
+            {
+                event.setCancellationResult(InteractionResult.PASS);
+            }
+            else
+            {
+                event.setCancellationResult(InteractionResult.FAIL);
+            }
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public static void onPlayerInteractItemLowest(net.minecraftforge.event.entity.player.PlayerInteractEvent.RightClickItem event)
+    {
+        if (event.isCanceled()
+                && isBleeding(event.getEntity())
+                && event.getItemStack().is(BleedOutTags.Items.USABLE_WHILE_BLEEDING))
+        {
+            event.setCanceled(false);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onPlayerRightClickBlock(net.minecraftforge.event.entity.player.PlayerInteractEvent.RightClickBlock event)
+    {
+        Player player = event.getEntity();
+        if (isBleeding(player))
         {
             event.setCanceled(true);
+            event.setCancellationResult(hasUsableWhileBleedingItem(player)
+                    ? InteractionResult.PASS
+                    : InteractionResult.FAIL);
         }
     }
 
@@ -800,7 +860,98 @@ public class BleedOutHandler
         return bleedingPlayers.containsKey(player.getUUID()) || player.getPersistentData().getBoolean("bleedout:bleeding");
     }
 
+    public static int getBleedoutTicksLeft(Player player)
+    {
+        if (player == null) return 0;
+        if (player instanceof ServerPlayer)
+        {
+            return bleedingPlayers.getOrDefault(player.getUUID(), 0);
+        }
+        return player.getPersistentData().getInt("bleedout:ticksLeft");
+    }
+
+    public static boolean isBeingRevived(Player player)
+    {
+        if (player == null) return false;
+        if (player instanceof ServerPlayer)
+        {
+            return revivingPlayers.containsKey(player.getUUID());
+        }
+        return player.getPersistentData().getBoolean("bleedout:reviving");
+    }
+
+    public static boolean hasUsableWhileBleedingItem(Player player)
+    {
+        if (player == null) return false;
+        return player.getMainHandItem().is(BleedOutTags.Items.USABLE_WHILE_BLEEDING)
+                || player.getOffhandItem().is(BleedOutTags.Items.USABLE_WHILE_BLEEDING);
+    }
+
+    public static boolean isHoldingCustomReviveTool(Player player)
+    {
+        if (player == null) return false;
+        return player.getMainHandItem().is(BleedOutTags.Items.CUSTOM_REVIVE_TOOL)
+                || player.getOffhandItem().is(BleedOutTags.Items.CUSTOM_REVIVE_TOOL);
+    }
+
+    public static boolean revivePlayerWithHealth(ServerPlayer player, float healthFraction)
+    {
+        if (player == null || !isBleeding(player))
+        {
+            return false;
+        }
+        revivePlayer(player, healthFraction);
+        return true;
+    }
+
+    @Nullable
+    public static ServerPlayer findTargetedBleedingPlayer(ServerPlayer reviver, double maxDistance)
+    {
+        if (reviver == null || !(reviver.level() instanceof ServerLevel level) || maxDistance <= 0.0D)
+        {
+            return null;
+        }
+        Vec3 eye = reviver.getEyePosition();
+        Vec3 look = reviver.getLookAngle().normalize();
+        Vec3 end = eye.add(look.scale(maxDistance));
+
+        ServerPlayer bestTarget = null;
+        double bestDistSqr = maxDistance * maxDistance;
+
+        for (ServerPlayer candidate : level.players())
+        {
+            if (candidate == reviver || !isBleeding(candidate) || !candidate.isAlive() || candidate.isSpectator())
+            {
+                continue;
+            }
+            if (reviver.distanceTo(candidate) > maxDistance + 0.5D)
+            {
+                continue;
+            }
+
+            AABB box = KnockedBodyBox.usesProneHitbox(candidate)
+                    ? KnockedBodyBox.of(candidate, candidate.getBoundingBox()).inflate(0.35D)
+                    : candidate.getBoundingBox().inflate(0.35D);
+            Optional<Vec3> hit = box.contains(eye) ? Optional.of(eye) : box.clip(eye, end);
+            if (hit.isPresent())
+            {
+                double distSqr = eye.distanceToSqr(hit.get());
+                if (distSqr < bestDistSqr)
+                {
+                    bestDistSqr = distSqr;
+                    bestTarget = candidate;
+                }
+            }
+        }
+        return bestTarget;
+    }
+
     private static void revivePlayer(ServerPlayer player)
+    {
+        revivePlayer(player, 0.5f);
+    }
+
+    private static void revivePlayer(ServerPlayer player, float healthFraction)
     {
         UUID playerId = player.getUUID();
         stopRevive(player, false, true);
@@ -809,6 +960,7 @@ public class BleedOutHandler
         poseSetForPlayers.remove(playerId);
         bleedingDowners.remove(playerId);
         player.getPersistentData().remove("bleedout:bleeding");
+        player.getPersistentData().remove("bleedout:ticksLeft");
         BloodyBitsCompat.clearBleedingPlayer(player);
         
         com.covalscy.bleedout.network.BleedOutNetwork.sendToTrackingAndSelf(
@@ -816,20 +968,29 @@ public class BleedOutHandler
             player
         );
         
-        player.setHealth(player.getMaxHealth() * 0.5f);
+        float clampedFraction = Mth.clamp(healthFraction, 0.05F, 1.0F);
+        float targetHealth = Math.max(1.0F, Math.min(player.getMaxHealth(), player.getMaxHealth() * clampedFraction));
+        player.setHealth(targetHealth);
         
         player.setForcedPose(null);
         player.setPose(Pose.STANDING);
+        player.refreshDimensions();
+    }
+
+    public static int getReviveTicksLeft(Player player)
+    {
+        if (player == null) return 0;
+        if (player instanceof ServerPlayer)
+        {
+            ReviveData data = revivingPlayers.get(player.getUUID());
+            return data != null ? data.ticksLeft : 0;
+        }
+        return player.getPersistentData().getInt("bleedout:reviveTicks");
     }
 
     public static int getReviveTimeLeft(Player player)
     {
-        UUID playerId = player.getUUID();
-        if (revivingPlayers.containsKey(playerId))
-        {
-            return revivingPlayers.get(playerId).ticksLeft / 20;
-        }
-        return 0;
+        return getReviveTicksLeft(player) / 20;
     }
 
     @SubscribeEvent

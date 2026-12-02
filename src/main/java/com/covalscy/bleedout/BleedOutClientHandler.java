@@ -1,5 +1,6 @@
 package com.covalscy.bleedout;
 
+import com.covalscy.bleedout.api.BleedOutTags;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
@@ -414,14 +415,20 @@ class BleedOutClientHandler
     {
         if (player == null) return;
 
-        player.stopUsingItem();
+        if (player.isUsingItem() && !player.getUseItem().is(BleedOutTags.Items.USABLE_WHILE_BLEEDING))
+        {
+            player.stopUsingItem();
+        }
         player.resetAttackStrengthTicker();
 
         Minecraft mc = Minecraft.getInstance();
         if (mc.options != null)
         {
             if (mc.options.keyAttack != null) mc.options.keyAttack.setDown(false);
-            if (mc.options.keyUse != null) mc.options.keyUse.setDown(false);
+            if (mc.options.keyUse != null && !BleedOutHandler.hasUsableWhileBleedingItem(player))
+            {
+                mc.options.keyUse.setDown(false);
+            }
         }
 
         if (ModList.get().isLoaded("superbwarfare")) {
@@ -534,6 +541,7 @@ class BleedOutClientHandler
     {
         if (disabledInputs == null || disabledInputs.isEmpty()) return;
 
+        boolean allowUse = BleedOutHandler.hasUsableWhileBleedingItem(player);
         boolean disableAllKeyboard = disabledInputs.contains(DISABLE_ALL_KEYBOARD_INPUTS);
         boolean disableAll = disabledInputs.contains(DISABLE_ALL_INPUTS);
 
@@ -544,7 +552,7 @@ class BleedOutClientHandler
                 continue;
             }
 
-            if (keyMapping == mc.options.keyUse && !shouldDisableUse(disabledInputs))
+            if (keyMapping == mc.options.keyUse && (allowUse || !shouldDisableUse(disabledInputs)))
             {
                 continue;
             }
@@ -569,10 +577,14 @@ class BleedOutClientHandler
         int button = event.getButton();
         if (button == 2 || button == 3 || button == 4) return;
 
+        boolean allowUse = BleedOutHandler.hasUsableWhileBleedingItem(player);
         Set<String> disabledInputs = getDisabledBleedingInputs();
         if (shouldDisableMouseButtons(disabledInputs))
         {
-            event.setCanceled(true);
+            if (!(button == 1 && allowUse))
+            {
+                event.setCanceled(true);
+            }
             return;
         }
 
@@ -595,7 +607,7 @@ class BleedOutClientHandler
         }
         else
         {
-            if ((button == 0 && shouldDisableAttack(disabledInputs)) || (button == 1 && shouldDisableUse(disabledInputs)) || button == 1)
+            if ((button == 0 && shouldDisableAttack(disabledInputs)) || (button == 1 && !allowUse))
             {
                 event.setCanceled(true);
                 return;
@@ -641,7 +653,8 @@ class BleedOutClientHandler
                 mc.options.keyAttack.setDown(false);
             }
 
-            if (shouldDisableUse(disabledInputs) && mc.options.keyUse.isDown())
+            if (shouldDisableUse(disabledInputs) && mc.options.keyUse.isDown()
+                    && !BleedOutHandler.hasUsableWhileBleedingItem(player))
             {
                 mc.options.keyUse.setDown(false);
             }

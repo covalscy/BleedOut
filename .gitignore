@@ -33,3 +33,17 @@ run2
 # Files from Forge MDK
 forge*changelog.txt
 /LayingOBB
+sable-player-ragdoll/
+BleedOut-Resuscitation/
+worktree_*/
+runs/
+logs/
+crash-reports/
+*.log
+*.log.gz
+*.hprof
+/*.jar
+.vscode/
+.agent/
+.DS_Store
+Thumbs.db
